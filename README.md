@@ -44,7 +44,7 @@ The agent works in **its own SAP GUI session** next to yours, every Save/Post ne
 confirmation, and screens come back in a compact, token-saving form. Design notes and everything
 learned on the way (with dates): [docs/mcp-outline.md](docs/mcp-outline.md). Changes: [CHANGELOG.md](CHANGELOG.md).
 
-> **Status: experimental (0.14.0).** Use it on **development, test and trial systems only** – never on
+> **Status: experimental (0.15.0).** Use it on **development, test and trial systems only** – never on
 > production. An AI agent drives a logged-on SAP GUI with your user's authorizations. The write gate
 > (`confirm`) is a **heuristic** based on button texts, OK-codes and pop-up questions in English and
 > German; it does not catch every write (a menu entry or key whose text is not a save/commit word in

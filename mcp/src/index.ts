@@ -12,7 +12,7 @@ import { userFormats, cachedFormats } from "./formats.js";
 import { agentSessions, openAgentSession, closeAgentSession } from "./session.js";
 
 const server = new McpServer(
-  { name: "sapgui-java", version: "0.14.0" },
+  { name: "sapgui-java", version: "0.15.0" },
   {
     instructions:
       "Drives a logged-on SAP GUI for Java session through its scripting API. " +

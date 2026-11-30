@@ -5,6 +5,8 @@ All notable changes. Versions follow the bridge (`scripts/bridge.js`), the MCP s
 
 ## [Unreleased]
 
+## [0.15.0] – 2026-11-30
+
 ### Added
 - Live test covers more tools: dynpro text field, checkbox and table control (`sap_read_table`) in
   the table display, classic list (`sap_read_list`, `SHOWCOLO`), radio buttons, `sap_user_formats` –

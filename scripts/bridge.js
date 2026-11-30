@@ -45,7 +45,7 @@
 // No generic eval endpoint – by design.
 
 (function () {
-  var BRIDGE_VERSION = "0.14.0";
+  var BRIDGE_VERSION = "0.15.0";
 
   var System = Java.type("java.lang.System");
   var Files = Java.type("java.nio.file.Files");
