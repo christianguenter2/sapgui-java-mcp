@@ -157,7 +157,11 @@ reports `headless: true`; the MCP server then opens the agent's sessions **in th
 its first session, which only keeps the logon (`sap_status`: "keeps the logon") – so `/i` or Exit in the
 agent session never logs the hidden GUI off. An agent session already open in your GUI is given up for
 the hidden one on the next call. Screenshots, menus, pop-ups and all controls work there (live test
-13/13). Needs `Xvfb` (Arch: `xorg-server-xvfb`, Debian/Ubuntu: `xvfb`); each hidden GUI is one more
+13/13). If the user is logged on elsewhere already, SAP asks about multiple logons: `--multi-logon abort`
+(default) ends this logon, `--multi-logon continue` continues without ending the other logons (SAP logs
+it; not covered by the license on production systems). "End any other logons" is never chosen – the
+bridge refuses it. When the server logs the hidden GUI off (idle time), the agent refuses with the reason
+instead of falling back to a window in your GUI: `stop`, then `start` again. Needs `Xvfb` (Arch: `xorg-server-xvfb`, Debian/Ubuntu: `xvfb`); each hidden GUI is one more
 logon on the server. To look at it: `sap_screenshot`.
 
 ### 3. MCP server

@@ -10,24 +10,48 @@
 // A SAP GUI started with scripts/sapgui-headless (virtual display, nothing on the user's screen) wins:
 // new agent sessions are opened next to its first session (which only keeps the logon) and its agent
 // sessions are adopted first – so the agent ending its session (/i, Exit) never logs the hidden GUI off.
-import { call, readConfig, setSessionResolver, setSessionForget, allSessions, SessionRow, BridgeError } from "./bridge.js";
+import { call, readConfig, setSessionResolver, setSessionForget, allSessions, statusAll, SessionRow, BridgeError } from "./bridge.js";
 
 const agents = new Map<string, string>();    // "SID/CLIENT" → session ref
 const checkedAt = new Map<string, number>();
 let lastSystem: string | undefined;
 const RECHECK_MS = 10_000;
 
+// sessions still on the logon screen or its pop-ups (e.g. a hidden SAP GUI stuck at "Multiple Logons")
+// already report system and client, but no user – nothing can be opened next to them
+const loggedOn = async () => (await allSessions()).filter(x => x.user);
 const sysKey = (r: { system: string; client: string }) => `${r.system}/${r.client}`.toUpperCase();
 export function agentSession(system?: string): string | undefined {
   return agents.get((system ?? lastSystem ?? "").toUpperCase());
 }
 export function agentSessions(): Map<string, string> { return agents; }
 
+/**
+ * A hidden SAP GUI (scripts/sapgui-headless) that was logged on to sys and has no session of it any more –
+ * the server ended the connection (auto logout after the idle time, restart). Then refuse instead of
+ * silently opening the agent session in a window of the user's SAP GUI, which hidden mode is meant to avoid.
+ */
+async function hiddenLoggedOff(sys: string): Promise<string | undefined> {
+  for (const r of await statusAll()) {
+    const s = r.status;
+    if (!s?.headless || !(s.seenSystems ?? []).includes(sys)) continue;
+    if ((s.connections ?? []).some((c: any) => (c.sessions ?? []).some((x: any) => x.user && sysKey(x) === sys))) continue;
+    const why = (s.dialogs ?? []).map((d: any) => d.text).join("; ");
+    return `the hidden SAP GUI (pid ${r.bridge.pid}) for ${sys} is logged off${why ? ` – ${why}` : ""}. ` +
+      `Start it again (scripts/sapgui-headless stop, then start), or stop it to let the agent work in a window of the user's SAP GUI.`;
+  }
+  return undefined;
+}
+
 /** Decide which system a call without explicit session is meant for. */
 async function pickSystem(all: SessionRow[], system?: string): Promise<string> {
   const systems = [...new Set(all.map(sysKey))];
   if (system) {
     const s = system.toUpperCase();
+    if (!systems.includes(s)) {
+      const off = await hiddenLoggedOff(s);
+      if (off) throw new BridgeError(off);
+    }
     if (!systems.includes(s)) throw new BridgeError(`system ${s} is not logged on in any SAP GUI with a bridge – logged on: ${systems.join(", ") || "none"}`);
     return s;
   }
@@ -42,7 +66,7 @@ async function pickSystem(all: SessionRow[], system?: string): Promise<string> {
 
 /** Open a new agent session for a system (always a new one) and make it that system's default. */
 export async function openAgentSession(system?: string, base?: string): Promise<{ session: string; system: string; info: any }> {
-  const all = await allSessions();
+  const all = await loggedOn();
   const sys = await pickSystem(all, system);
   let baseRef = base;
   if (!baseRef) {
@@ -62,12 +86,13 @@ export async function openAgentSession(system?: string, base?: string): Promise<
 export async function ensureAgentSession(system?: string): Promise<string> {
   const known = system ? agents.get(system.toUpperCase()) : undefined;
   if (known && Date.now() - (checkedAt.get(system!.toUpperCase()) ?? 0) < RECHECK_MS) { lastSystem = system!.toUpperCase(); return known; }
-  const all = await allSessions();
+  const all = await loggedOn();
   const sys = await pickSystem(all, system);
   lastSystem = sys;
   const mine = agents.get(sys);
   const hidden = all.find(x => x.headless && x.agent && sysKey(x) === sys);
   const hiddenGui = all.some(x => x.headless && sysKey(x) === sys);
+  if (!hiddenGui) { const off = await hiddenLoggedOff(sys); if (off) throw new BridgeError(off); }
   const mineRow = mine ? all.find(x => x.ref === mine) : undefined;
   // keep the current agent session – unless a headless SAP GUI of the system came up meanwhile
   if (mineRow && ((mineRow.headless && mineRow.agent) || !hiddenGui)) { checkedAt.set(sys, Date.now()); return mine!; }

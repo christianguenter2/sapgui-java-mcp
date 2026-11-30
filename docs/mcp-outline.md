@@ -485,3 +485,23 @@ controls, `HardCopy` screenshots (1667×1200). Compositor client list unchanged 
 file name, which starts with the session id → a new `con_0_ses_0` shot sorted before 20 older
 `con_0_ses_3` shots and was deleted at once (`NoSuchFileException` on `Files.size`). Sorted by mtime now.
 
+**Relogon cases (2026-11-30).**
+- *Multiple logons:* a second logon of the same user stops at SAPMSYST "License Information for Multiple
+  Logons" (wnd[1]: `radMULTI_LOGON_OPT1` end other logons, `OPT2` continue without ending them, `OPT3`
+  terminate this logon – preselected; `tbar[0]/btn[0]` Confirm). The session already reports system and
+  client but **no user**. Before: the script waited its full timeout, the MCP picked the stuck session as
+  the base for agent sessions, and nothing stopped OPT1. Now: the script answers per `--multi-logon`
+  (abort = OPT3, continue = OPT2), the bridge refuses OPT1 (set and press), routing skips sessions
+  without user. Verified: abort stops in ~9 s without leftovers, continue logs on, OPT1 refused.
+- *Auto logout:* after the idle time (rdisp/gui_auto_logout) the server closes the connection; SAP GUI
+  shows a Swing dialog "Connection closed / Error: auto logout (maximum user idle time exceeded) …
+  rc = -22" – not a scripting object, so the bridge reads visible `java.awt.Dialog` texts (JLabel /
+  JTextComponent) into `/status.dialogs`, and remembers logged-on systems (`seenSystems`, system
+  property). Before: the MCP no longer counted the GUI as hidden and silently opened the agent session
+  in the user's GUI. Now it refuses with the reason. Verified with `/nex` (no dialog then); the dialog
+  text extraction itself is not verified against a real auto logout yet. No keep-alive on purpose – it
+  would defeat the administrator's idle timeout.
+- *Two instances:* found by the `-Dsapgui-java-mcp.headless=1` marker alone, the second instance took
+  the first JVM's pid (and `stop` killed it). Now the JVM is the launcher pid (setsid + guilogon exec) or
+  its child.
+

@@ -67,6 +67,7 @@
   // started by scripts/sapgui-headless on a virtual display: nobody works in this GUI; its first session
   // only keeps the logon, the MCP server opens the agent's sessions next to it (reported in /status)
   var HEADLESS = System.getProperty("sapgui-java-mcp.headless") !== null;
+  var KEY_SYSTEMS = "sapgui-java-mcp.seenSystems";  // "SID/client" logged on in this GUI so far (survives /reload)
   // path of this script (Nashorn __FILE__), needed for /reload; config.json "bridgeScript" overrides
   var SELF = (typeof __FILE__ !== "undefined" && /\.js$/.test(String(__FILE__))) ? String(__FILE__) : null;
   // started by agent/BridgeAgent (auto-start): the agent passes the path
@@ -692,6 +693,37 @@
     while (it.hasNext()) if (!live[str(it.next())]) it.remove();
   }
 
+  function seenSystems() {
+    var set = System.getProperties().get(KEY_SYSTEMS);
+    if (set === null) { set = new (Java.type("java.util.concurrent.ConcurrentSkipListSet"))(); System.getProperties().put(KEY_SYSTEMS, set); }
+    return set;
+  }
+
+  // Texts of SAP GUI's own Swing dialogs – e.g. "Connection closed / Error: auto logout (maximum user idle
+  // time exceeded)" after the server ended the connection. Scripting does not see them; on a virtual
+  // display nobody else does either.
+  function guiDialogs() {
+    var Dialog = Java.type("java.awt.Dialog"), Container = Java.type("java.awt.Container");
+    var JLabel = Java.type("javax.swing.JLabel"), JText = Java.type("javax.swing.text.JTextComponent");
+    var out = [];
+    function collect(c, acc) {
+      if (c instanceof JLabel || c instanceof JText) {
+        var t = str(c.getText()).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+        if (t !== "") acc.push(t);
+      }
+      if (c instanceof Container) { var ch = c.getComponents(); for (var i = 0; i < ch.length; i++) collect(ch[i], acc); }
+    }
+    var ws = Java.type("java.awt.Window").getWindows();
+    for (var i = 0; i < ws.length; i++) {
+      var w = ws[i];
+      if (!(w instanceof Dialog) || !w.isShowing()) continue;
+      var acc = [];
+      tryCall(function () { collect(w, acc); return 0; }, 0);
+      if (acc.length) out.push({ title: str(w.getTitle()), text: acc.join(" / ") });
+    }
+    return out;
+  }
+
   function opStatus() {
     pruneAgentSet();
     var app = getApp();
@@ -716,11 +748,15 @@
           if (typeof sess[s] === "string") { cd.sessions.push({ error: sess[s] }); continue; }
           var si = tryCall(function () { return sessionInfo(sess[s]); }, { error: "session not readable" });
           if (si.id && agentSet().contains(si.id)) si.agent = true;
+          if (si.user && si.system) seenSystems().add((si.system + "/" + si.client).toUpperCase());
           cd.sessions.push(si);
         }
       }
       res.connections.push(cd);
     }
+    res.seenSystems = Java.from(seenSystems().toArray()).map(str);
+    var dl = tryCall(guiDialogs, []);
+    if (dl.length) res.dialogs = dl;
     return res;
   }
 
@@ -767,8 +803,16 @@
     return out;
   }
 
+  // The logon pop-up "License Information for Multiple Logons" (SAPMSYST): option 1 "Continue with this
+  // logon and end any other logons" would end the user's own sessions – never, whoever asks.
+  function refuseEndOtherLogons(el) {
+    if (/radMULTI_LOGON_OPT1$/.test(str(el.getId())))
+      fail(403, "refusing to select \"end any other logons\" – it would end the user's own sessions; choose MULTI_LOGON_OPT2 (continue without ending them) or OPT3 (terminate this logon)");
+  }
+
   function opSet(ses, body) {
     var el = findEl(ses, body.id);
+    refuseEndOtherLogons(el);
     var type = str(el.getType());
     var v = body.value;
     var ctl = type === "GuiShell" ? str(el.getClass().getSimpleName()) : "";
@@ -803,6 +847,7 @@
 
   function opPress(ses, body) {
     var el = findEl(ses, body.id);
+    refuseEndOtherLogons(el);
     var type = str(el.getType());
     if (type === "GuiShell" && str(el.getClass().getSimpleName()) === "SapToolBarWrapper") return pressToolbarControl(ses, el, body);
     switch (type) {

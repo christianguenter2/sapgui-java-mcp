@@ -14,7 +14,21 @@ All notable changes. Versions follow the bridge (`scripts/bridge.js`), the MCP s
   `headless`; the MCP server opens the agent's sessions there (next to the first session, which keeps
   the logon) instead of in a window on the user's screen.
 
+- `sapgui-headless start --multi-logon abort|continue`: SAP's "License Information for Multiple Logons"
+  pop-up (user already logged on elsewhere) is answered right away – `abort` (default) terminates this
+  logon and stops, `continue` continues without ending the other logons.
+- Hidden SAP GUI logged off (auto logout after the idle time, logoff, server restart): the MCP server
+  refuses with the reason (SAP GUI's own "Connection closed" dialog text, read by the bridge) instead of
+  opening the agent session in a window of the user's SAP GUI; `sapgui-headless status` reports it.
+
 ### Fixed
+- The bridge refuses "Continue with this logon and end any other logons" in the multiple-logon pop-up
+  (`sap_set_fields` and `sap_press`) – it would end the user's own sessions.
+- Agent sessions are never opened next to a session that is not logged on yet (logon screen or its
+  pop-ups) – it already reports system and client, so a stuck hidden GUI broke the routing.
+- `sapgui-headless`: a second instance took the first one's JVM for its own (found by the marker), so
+  `stop` of the second ended the first; now found by the launcher's pid. The password is read before
+  Xvfb starts (a missing password left Xvfb running).
 - `sap_screenshot` could delete the screenshot it had just taken: the "keep the newest 20" cleanup
   sorted by file name, which starts with the session (`con_0_ses_0…` before `con_0_ses_3…`). Now by
   modification time. The bridge also waits up to 5 s for the file HardCopy reports.

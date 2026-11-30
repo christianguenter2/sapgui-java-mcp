@@ -3,7 +3,7 @@
 # that never appears on your screen and never takes the focus. The bridge in it marks every session as
 # the agent's; the MCP server prefers such a session over opening one next to yours.
 #
-#   sapgui-headless start [--password-stdin] [--size WxH] '<connection string>'
+#   sapgui-headless start [--password-stdin] [--multi-logon abort|continue] [--size WxH] '<connection string>'
 #   sapgui-headless stop
 #   sapgui-headless status
 #
@@ -12,11 +12,15 @@
 # --password-stdin reads the password from stdin (first line) and logs on with it: it goes into a 0600
 # .sapc file in $XDG_RUNTIME_DIR, which is removed as soon as the session is logged on (never in argv).
 # Without it SAP GUI stops at the logon screen – on a display you cannot see.
+# --multi-logon: what to answer when SAP reports that the user is already logged on (e.g. in your own
+# SAP GUI) – "abort" (default: terminate this logon, stop) or "continue" (continue WITHOUT ending the other
+# logons; SAP logs it, and multiple logons with one user are not covered by the license on production
+# systems). "End any other logons" is never chosen – it would end your sessions.
 #
 # Needs Xvfb (Arch: xorg-server-xvfb, Debian/Ubuntu: xvfb). State in ~/.sapgui-java-mcp/headless/.
 set -euo pipefail
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-STATE="${SAPGUI_BRIDGE_DIR:-$HOME/.sapgui-java-mcp}/headless"
+STATE="${SAPGUI_HEADLESS_STATE:-${SAPGUI_BRIDGE_DIR:-$HOME/.sapgui-java-mcp}/headless}"
 REG="${SAPGUI_BRIDGE_DIR:-$HOME/.sapgui-java-mcp}/bridges"
 LOGON_TIMEOUT_S=${LOGON_TIMEOUT_S:-90}
 
@@ -24,22 +28,30 @@ die() { printf 'sapgui-headless: %s\n' "$1" >&2; exit 1; }
 alive() { [[ -n ${1:-} ]] && kill -0 "$1" 2>/dev/null; }
 readpid() { [[ -f $STATE/$1.pid ]] && cat "$STATE/$1.pid" || true; }
 
-# the bridge of a JVM answers /status → print it
-bridge_status() {
+# one request to the bridge of a JVM: bridge_call <pid> <endpoint> [json body]
+bridge_call() {
   local f="$REG/$1.json" port token
   [[ -f $f ]] || return 1
   port=$(sed -n 's/.*"port": *\([0-9]*\).*/\1/p' "$f")
   token=$(sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' "$f")
   [[ -n $port && -n $token ]] || return 1
-  curl -sf -m 5 -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
-    -d '{}' "http://127.0.0.1:$port/status"
+  curl -sf -m 10 -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+    -d "${3:-{\}}" "http://127.0.0.1:$port/$2"
 }
+bridge_status() { bridge_call "$1" status; }
 
 cmd_status() {
   local x g; x=$(readpid xvfb); g=$(readpid gui)
   if alive "$g"; then
     echo "running: SAP GUI pid $g on display $(cat "$STATE/display" 2>/dev/null), Xvfb pid $x"
-    bridge_status "$g" >/dev/null && echo "bridge answers" || echo "bridge not (yet) answering"
+    local st; st=$(bridge_status "$g" 2>/dev/null || true)
+    if [[ -z $st ]]; then echo "bridge not (yet) answering"
+    elif [[ $st =~ \"user\":\ ?\"[^\"]+\" ]]; then echo "bridge answers, logged on"
+    else
+      echo "bridge answers, but LOGGED OFF (auto logout, logoff or server restart) – 'stop', then 'start' again"
+      # SAP GUI's own dialog, e.g. "Connection closed / Error: auto logout (maximum user idle time exceeded)"
+      grep -o '"text": *"[^"]*"' <<<"$st" | sed 's/"text": *"\(.*\)"/  \1/'
+    fi
   else
     echo "not running"
     alive "$x" && echo "(Xvfb pid $x still running – 'stop' ends it)"
@@ -61,11 +73,12 @@ cmd_stop() {
 }
 
 cmd_start() {
-  local pwstdin=0 size=1920x1200 conn=""
+  local pwstdin=0 size=1920x1200 conn="" multi=abort
   while (( $# )); do
     case $1 in
       --password-stdin) pwstdin=1 ;;
       --size) size=$2; shift ;;
+      --multi-logon) multi=$2; shift; [[ $multi == abort || $multi == continue ]] || die "--multi-logon abort|continue" ;;
       -*) die "unknown option $1" ;;
       *) conn=$1 ;;
     esac
@@ -75,6 +88,19 @@ cmd_start() {
   [[ $conn == *pass=* ]] && die "do not put the password into the connection string (visible in ps) – use --password-stdin"
   command -v Xvfb >/dev/null || die "Xvfb not found – install it (Arch: xorg-server-xvfb, Debian/Ubuntu: xvfb)"
   alive "$(readpid gui)" && die "already running (pid $(readpid gui)) – 'sapgui-headless stop' first"
+
+  sapc=""                                         # global: the EXIT trap runs after this function
+  cleanup() { [[ -n ${sapc:-} && -f $sapc ]] && rm -f -- "$sapc"; return 0; }
+  trap cleanup EXIT INT TERM
+  local pw=""
+  if (( pwstdin )); then
+    IFS= read -r pw || true
+    [[ -n $pw ]] || die "no password on stdin"
+    [[ $pw == *"&"* ]] && die "the password contains '&', which SAP GUI's option string cannot carry"
+    sapc=$(umask 077; mktemp "${XDG_RUNTIME_DIR:-/tmp}/sapgui-headless.XXXXXXXX.sapc")
+    printf '%s&pass=%s' "$conn" "$pw" > "$sapc"
+    pw=""
+  fi
 
   local gui; gui="$("$REPO/scripts/sapgui-home")"
   [[ -f $REPO/agent/bridge-agent.jar ]] || "$REPO/agent/build.sh"
@@ -92,19 +118,6 @@ cmd_start() {
   [[ -e /tmp/.X11-unix/X$n ]] || { cmd_stop >/dev/null; die "Xvfb did not start – see $STATE/xvfb.log"; }
   echo ":$n" > "$STATE/display"
 
-  sapc=""                                         # global: the EXIT trap runs after this function
-  cleanup() { [[ -n ${sapc:-} && -f $sapc ]] && rm -f -- "$sapc"; return 0; }
-  trap cleanup EXIT INT TERM
-  local pw=""
-  if (( pwstdin )); then
-    IFS= read -r pw || true
-    [[ -n $pw ]] || die "no password on stdin"
-    [[ $pw == *"&"* ]] && die "the password contains '&', which SAP GUI's option string cannot carry"
-    sapc=$(umask 077; mktemp "${XDG_RUNTIME_DIR:-/tmp}/sapgui-headless.XXXXXXXX.sapc")
-    printf '%s&pass=%s' "$conn" "$pw" > "$sapc"
-    pw=""
-  fi
-
   # X11 only, scale 1 – none of the desktop's Wayland/HiDPI settings apply to the virtual display
   local -a envs=(DISPLAY=":$n" XAUTHORITY="$auth" SAPGUI_MCP_HEADLESS=1
                  PLATIN_JAVA="$REPO/scripts/sapgui-java-with-bridge"
@@ -116,10 +129,13 @@ cmd_start() {
   fi
   local launcher=$!
 
-  # guilogon/guistart exec the JVM, but find it by its marker to be safe
-  local jvm=""
+  # setsid and guilogon/guistart exec the JVM, so it ends up with the launcher's pid (or is its child,
+  # if setsid had to fork). Never search by the marker alone: another hidden GUI has it too.
+  local jvm="" p
   for _ in $(seq 1 60); do
-    jvm=$(pgrep -n -f -- '-Dsapgui-java-mcp.headless=1' || true)
+    for p in "$launcher" $(pgrep -P "$launcher" 2>/dev/null || true); do
+      tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q -- '-Dsapgui-java-mcp.headless=1 ' && { jvm=$p; break; }
+    done
     [[ -n $jvm ]] && break
     alive "$launcher" || break
     sleep 0.5
@@ -133,6 +149,20 @@ cmd_start() {
     st=$(bridge_status "$jvm" 2>/dev/null || true)
     [[ $st =~ \"user\":\ ?\"[^\"]+\" ]] && break
     alive "$jvm" || break
+    # "License Information for Multiple Logons": the user is logged on elsewhere already
+    if [[ -n $st ]] && bridge_call "$jvm" screen '{"session":"con[0]/ses[0]"}' 2>/dev/null | grep -q 'radMULTI_LOGON_OPT2'; then
+      if [[ $multi == continue ]]; then
+        bridge_call "$jvm" set '{"session":"con[0]/ses[0]","id":"wnd[1]/usr/radMULTI_LOGON_OPT2","returnScreen":false}' >/dev/null &&
+          bridge_call "$jvm" press '{"session":"con[0]/ses[0]","id":"wnd[1]/tbar[0]/btn[0]","returnScreen":false}' >/dev/null ||
+          { cleanup; cmd_stop >/dev/null; die "could not answer the multiple-logon pop-up – stopped"; }
+        echo "user already logged on elsewhere – continued without ending the other logons (--multi-logon continue)" >&2
+      else
+        bridge_call "$jvm" set '{"session":"con[0]/ses[0]","id":"wnd[1]/usr/radMULTI_LOGON_OPT3","returnScreen":false}' >/dev/null || true
+        bridge_call "$jvm" press '{"session":"con[0]/ses[0]","id":"wnd[1]/tbar[0]/btn[0]","returnScreen":false}' >/dev/null || true
+        cleanup; cmd_stop >/dev/null
+        die "the user is already logged on elsewhere (SAP's multiple-logon pop-up) – terminated this logon and stopped. Use another user, log off the other logon, or pass --multi-logon continue (continues without ending the other logons; SAP logs it)"
+      fi
+    fi
     sleep 0.5
   done
   cleanup; sapc=""
@@ -151,5 +181,5 @@ case ${1:-} in
   start) shift; cmd_start "$@" ;;
   stop) cmd_stop ;;
   status) cmd_status ;;
-  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
