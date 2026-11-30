@@ -64,6 +64,9 @@
   var KEY_LOADER = "sapgui-java-mcp.loader";       // GUI class loader, survives /reload
   var KEY_RELOADING = "sapgui-java-mcp.reloading"; // set while /reload runs → no start dialog
   var KEY_AGENT = "sapgui-java-mcp.agentSessions";  // ids of sessions the bridge opened (survives /reload)
+  // started by scripts/sapgui-headless on a virtual display: nobody works in this GUI; its first session
+  // only keeps the logon, the MCP server opens the agent's sessions next to it (reported in /status)
+  var HEADLESS = System.getProperty("sapgui-java-mcp.headless") !== null;
   // path of this script (Nashorn __FILE__), needed for /reload; config.json "bridgeScript" overrides
   var SELF = (typeof __FILE__ !== "undefined" && /\.js$/.test(String(__FILE__))) ? String(__FILE__) : null;
   // started by agent/BridgeAgent (auto-start): the agent passes the path
@@ -606,15 +609,22 @@
     var name = "sapgui-mcp-" + stamp + ".png";
     var src = str(win.HardCopy(name, Java.to([PNG], "int[]")));
     if (src === "") fail(500, "HardCopy returned no file");
+    // HardCopy may hand the file over before it is written (seen on a virtual display) – wait ≤ 5 s
+    for (var w = 0; w < 50 && !Files.exists(Paths.get(src)); w++) Java.type("java.lang.Thread").sleep(100);
+    if (!Files.exists(Paths.get(src))) fail(500, "HardCopy did not write " + src);
     Files.createDirectories(SHOT_DIR);
     try { Files.setPosixFilePermissions(SHOT_DIR, PosixFilePermissions.fromString("rwx------")); } catch (e) { }
     var dest = SHOT_DIR.resolve(sesShort + "_" + wid.replace(/[^A-Za-z0-9]+/g, "") + "_" + stamp + ".png");
-    Files.copy(Paths.get(src), dest, Java.type("java.nio.file.StandardCopyOption").REPLACE_EXISTING);
+    try { Files.copy(Paths.get(src), dest, Java.type("java.nio.file.StandardCopyOption").REPLACE_EXISTING); }
+    catch (e) { fail(500, "copying the screenshot failed: " + errText(e) + " (HardCopy wrote " + src + ", exists: " + Files.exists(Paths.get(src)) + ")"); }
     chmod600(dest);
     tryCall(function () { Files.deleteIfExists(Paths.get(src)); return 0; }, 0);
-    // keep the newest 20
+    // keep the newest 20 – by modification time: names start with the session, so sorting by name
+    // deleted a fresh ses[0] shot whenever 20 shots of a higher session existed
     var all = toList(tryCall(function () {
-      return Java.from(Files.list(SHOT_DIR).filter(function (x) { return /\.png$/.test(str(x.getFileName())); }).sorted().toArray());
+      var shots = Java.from(Files.list(SHOT_DIR).filter(function (x) { return /\.png$/.test(str(x.getFileName())); }).toArray());
+      var mtime = function (x) { return tryCall(function () { return Number(Files.getLastModifiedTime(x).toMillis()); }, 0); };
+      return shots.sort(function (a, b) { return a.equals(dest) ? 1 : b.equals(dest) ? -1 : mtime(a) - mtime(b); });
     }, []));
     for (var i = 0; i < all.length - 20; i++) tryCall(function () { Files.deleteIfExists(all[i]); return 0; }, 0);
     var img = tryCall(function () { return Java.type("javax.imageio.ImageIO").read(dest.toFile()); }, null);
@@ -686,7 +696,7 @@
     pruneAgentSet();
     var app = getApp();
     var res = {
-      bridge: BRIDGE_VERSION, pid: MY_PID,
+      bridge: BRIDGE_VERSION, pid: MY_PID, headless: HEADLESS,
       gui: app.getMajorVersion() + "." + app.getMinorVersion() + " rev " + app.getRevision() + " pl " + app.getPatchLevel(),
       connections: []
     };
@@ -1752,7 +1762,7 @@
   Files.createDirectories(dir);
   try { Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------")); } catch (e) { }
   var info = JSON.stringify({
-    port: port, token: tok, version: BRIDGE_VERSION, script: SELF, pid: MY_PID,
+    port: port, token: tok, version: BRIDGE_VERSION, script: SELF, pid: MY_PID, headless: HEADLESS,
     started: new Date().toISOString()
   }, null, 2) + "\n";
   writeText(infoFile, info);

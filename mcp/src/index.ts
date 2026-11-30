@@ -111,12 +111,12 @@ server.registerTool("sap_status", {
   for (const r of all) {
     if (!r.status) { lines.push(`SAP GUI pid ${r.bridge.pid}: bridge ${r.bridge.version ?? "?"} not answering – ${r.error}`); continue; }
     const s = r.status;
-    lines.push(`SAP GUI pid ${r.bridge.pid}: bridge ${s.bridge}, SAP GUI ${s.gui}`);
+    lines.push(`SAP GUI pid ${r.bridge.pid}: bridge ${s.bridge}, SAP GUI ${s.gui}${s.headless ? " – headless (virtual display, agent only)" : ""}`);
     for (const c of s.connections) {
       lines.push(`  ${c.id.replace(/^\/app\//, "")} ${JSON.stringify(c.description)} ${c.connectionString}${c.disabledByServer ? " – SCRIPTING DISABLED BY SERVER (reconnect after enabling)" : ""}`);
       for (const x of c.sessions) lines.push(x.error ? `    session error: ${x.error}` :
         `    ${x.ref}: ${x.system}/${x.client} ${x.user} ${x.language} | ${x.transaction} ${x.program}/${x.screen}${x.readOnly ? " (read-only)" : ""}` +
-        (x.agent ? (agentRefs.has(x.ref) ? `  ← agent session for ${x.system}/${x.client}` : "  (agent)") : "  (user)") +
+        (x.agent ? (agentRefs.has(x.ref) ? `  ← agent session for ${x.system}/${x.client}` : "  (agent)") : s.headless ? "  (keeps the logon)" : "  (user)") +
         ((f) => f ? `\n      input formats: date ${f.date}, numbers ${f.decimal}, time ${f.time}` : "")(cachedFormats(`${x.system}/${x.client}/${x.user}`)));
     }
   }

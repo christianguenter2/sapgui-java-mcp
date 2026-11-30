@@ -458,3 +458,30 @@ long text: direct debugging in SAP GUI for HTML with the classic debugger is no 
 ADT in Eclipse or SAP GUI for Windows with external breakpoints and restart the request. So there is
 no GUI route for an agent at all; ADT is the one.
 
+## 24. Hidden SAP GUI on a virtual display – 2026-11-30
+
+**Goal:** the agent must not interrupt the user – no window, no focus change. A session opened with
+`createSession` in the user's SAP GUI is a real window (on a tiling compositor it takes the focus).
+
+**Built:** `scripts/sapgui-headless` starts `Xvfb :N` (first free N ≥ 99, own Xauthority via `mcookie`,
+`-nolisten tcp`) and SAP GUI via `guilogon -n <.sapc>` (password) or `guistart <conn>` with `DISPLAY=:N`,
+`WAYLAND_DISPLAY` and `GDK_SCALE` unset, `-Dsun.java2d.uiScale=1`, `SAPGUI_MCP_HEADLESS=1` → the wrapper
+adds `-Dsapgui-java-mcp.headless=1` → bridge `/status` and registry report `headless: true`.
+The JVM is found by that marker (`pgrep -f`); the .sapc is removed once `/status` shows a user.
+
+**Session model.** First version: every session of the hidden GUI counted as the agent's. The live
+test's `/i` step then hit the **only** session – SAP shows "Log Off – Unsaved data will be lost" instead
+of closing it, and answering Yes would log the hidden GUI off. Now ses[0] only keeps the logon (not
+agent, cannot be closed); the MCP opens the agent session next to it (`session_open`), adopts hidden
+agent sessions first, and gives up an agent session in the user's GUI once a hidden GUI of the system
+is up. `/i` then ends ses[1]/ses[2] as before and the next call opens a new one.
+
+**Verified (A4H/001, SAP GUI 8.10 rev 14, Xvfb 21.1):** live test 13/13 twice – context menus (found by
+`isVisible()`, Xvfb windows are mapped), pop-ups, ALV, trees, ABAP and text editors, SE80 toolbar
+controls, `HardCopy` screenshots (1667×1200). Compositor client list unchanged during the runs.
+`stop` (SIGTERM to the JVM) left `~/.SAPGUI/settings` unchanged.
+
+**Screenshot bug found on the way (not headless-specific):** the "keep the newest 20" cleanup sorted by
+file name, which starts with the session id → a new `con_0_ses_0` shot sorted before 20 older
+`con_0_ses_3` shots and was deleted at once (`NoSuchFileException` on `Files.size`). Sorted by mtime now.
+

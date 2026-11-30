@@ -9,6 +9,15 @@ All notable changes. Versions follow the bridge (`scripts/bridge.js`), the MCP s
 - Live test covers more tools: dynpro text field, checkbox and table control (`sap_read_table`) in
   the table display, classic list (`sap_read_list`, `SHOWCOLO`), radio buttons, `sap_user_formats` –
   13 steps.
+- Hidden SAP GUI for the agent: `scripts/sapgui-headless start|stop|status` runs SAP GUI with the
+  bridge on a virtual X display (Xvfb), optionally logged on with `--password-stdin`. The bridge reports
+  `headless`; the MCP server opens the agent's sessions there (next to the first session, which keeps
+  the logon) instead of in a window on the user's screen.
+
+### Fixed
+- `sap_screenshot` could delete the screenshot it had just taken: the "keep the newest 20" cleanup
+  sorted by file name, which starts with the session (`con_0_ses_0…` before `con_0_ses_3…`). Now by
+  modification time. The bridge also waits up to 5 s for the file HardCopy reports.
 
 ## [0.14.0] – 2026-11-05
 

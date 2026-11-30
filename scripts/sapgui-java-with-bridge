@@ -2,7 +2,8 @@
 # PLATIN_JAVA wrapper for SAP GUI for Java: runs SAP GUI's own java with the bridge agent
 # (agent/bridge-agent.jar), which starts scripts/bridge.js once the GUI is up – no Scripting menu.
 #   PLATIN_JAVA=<repo>/scripts/sapgui-java-with-bridge  <sapgui home>/bin/guilogon
-# Env: SAPGUI_REAL_JAVA (default: the jre of the SAP GUI found by scripts/sapgui-home), SAPGUI_HOME
+# Env: SAPGUI_REAL_JAVA (default: the jre of the SAP GUI found by scripts/sapgui-home), SAPGUI_HOME,
+#      SAPGUI_MCP_HEADLESS=1 (set by scripts/sapgui-headless: the bridge treats every session as the agent's)
 REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 HOME_GUI=$("$REPO/scripts/sapgui-home" 2>/dev/null || true)
 JAVA="${SAPGUI_REAL_JAVA:-$HOME_GUI/jre/bin/java}"
@@ -12,6 +13,9 @@ case " $* " in
   *" getopts "*) exec "$JAVA" "$@" ;;   # guilogon's option probe: plain JVM, stdout is parsed
 esac
 if [ -f "$AGENT" ]; then
+  if [ -n "${SAPGUI_MCP_HEADLESS:-}" ]; then
+    exec "$JAVA" "-Dsapgui-java-mcp.headless=1" "-javaagent:$AGENT=$REPO/scripts/bridge.js" "$@"
+  fi
   exec "$JAVA" "-javaagent:$AGENT=$REPO/scripts/bridge.js" "$@"
 fi
 exec "$JAVA" "$@"

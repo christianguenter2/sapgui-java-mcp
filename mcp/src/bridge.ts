@@ -23,7 +23,7 @@ const NOT_RUNNING =
   "SAP GUI bridge is not running. Start SAP GUI with the bridge (launcher \"SAP GUI (MCP bridge)\" or sap-logon), " +
   "or run scripts/bridge.js from the Scripting menu.";
 
-export interface BridgeInfo { port: number; token: string; version?: string; started?: string; pid: number }
+export interface BridgeInfo { port: number; token: string; version?: string; started?: string; pid: number; headless?: boolean }
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e: any) { return e?.code === "EPERM"; } };
 
@@ -184,6 +184,7 @@ export async function statusAll(): Promise<{ bridge: BridgeInfo; status?: any; e
 export interface SessionRow {
   ref: string; pid: number; id: string; system: string; client: string; user: string; language: string;
   transaction: string; program: string; screen: number; agent?: boolean; readOnly?: boolean;
+  headless?: boolean;   // in a SAP GUI on a virtual display (scripts/sapgui-headless)
 }
 /** All readable sessions of all bridges. */
 export async function allSessions(): Promise<SessionRow[]> {
@@ -191,7 +192,7 @@ export async function allSessions(): Promise<SessionRow[]> {
   for (const r of await statusAll()) {
     if (!r.status) continue;
     for (const c of r.status.connections ?? []) for (const x of c.sessions ?? [])
-      if (!x.error) rows.push({ ...x, pid: r.bridge.pid });
+      if (!x.error) rows.push({ ...x, pid: r.bridge.pid, ...(r.status.headless ? { headless: true } : {}) });
   }
   return rows;
 }

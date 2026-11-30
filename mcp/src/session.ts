@@ -7,6 +7,9 @@
 // if it was closed, and adopted from the bridge after an MCP restart. Which system when none is given:
 // the only one logged on, else config defaultSystem, else the one used last.
 // Passing session explicitly (e.g. "con[0]/ses[0]") is the user handing a session over.
+// A SAP GUI started with scripts/sapgui-headless (virtual display, nothing on the user's screen) wins:
+// new agent sessions are opened next to its first session (which only keeps the logon) and its agent
+// sessions are adopted first – so the agent ending its session (/i, Exit) never logs the hidden GUI off.
 import { call, readConfig, setSessionResolver, setSessionForget, allSessions, SessionRow, BridgeError } from "./bridge.js";
 
 const agents = new Map<string, string>();    // "SID/CLIENT" → session ref
@@ -44,7 +47,8 @@ export async function openAgentSession(system?: string, base?: string): Promise<
   let baseRef = base;
   if (!baseRef) {
     // next to a user session of that system – that pins the JVM and the connection
-    const user = all.find(x => sysKey(x) === sys && !x.agent) ?? all.find(x => sysKey(x) === sys);
+    const user = all.find(x => sysKey(x) === sys && x.headless) ??
+      all.find(x => sysKey(x) === sys && !x.agent) ?? all.find(x => sysKey(x) === sys);
     if (!user) throw new BridgeError(`no session of ${sys} to open an agent session next to`);
     baseRef = user.ref;
   }
@@ -62,9 +66,14 @@ export async function ensureAgentSession(system?: string): Promise<string> {
   const sys = await pickSystem(all, system);
   lastSystem = sys;
   const mine = agents.get(sys);
-  if (mine && all.some(x => x.ref === mine)) { checkedAt.set(sys, Date.now()); return mine; }
+  const hidden = all.find(x => x.headless && x.agent && sysKey(x) === sys);
+  const hiddenGui = all.some(x => x.headless && sysKey(x) === sys);
+  const mineRow = mine ? all.find(x => x.ref === mine) : undefined;
+  // keep the current agent session – unless a headless SAP GUI of the system came up meanwhile
+  if (mineRow && ((mineRow.headless && mineRow.agent) || !hiddenGui)) { checkedAt.set(sys, Date.now()); return mine!; }
   // adopt an agent session the bridge already knows (e.g. after an MCP restart)
-  const adopted = all.find(x => x.agent && sysKey(x) === sys);
+  // (a headless SAP GUI's session first – it never shows up on the user's screen)
+  const adopted = hidden ?? (hiddenGui ? undefined : all.find(x => x.agent && sysKey(x) === sys));
   if (adopted) { agents.set(sys, adopted.ref); checkedAt.set(sys, Date.now()); return adopted.ref; }
   return (await openAgentSession(sys)).session;
 }

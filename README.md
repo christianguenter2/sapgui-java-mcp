@@ -139,6 +139,27 @@ JVM started with the wrapper runs its own bridge, registered in `~/.sapgui-java-
 The MCP server talks to all of them. To start your own logon script with the bridge, export
 `PLATIN_JAVA=<repo>/scripts/sapgui-java-with-bridge` before it calls `guistart` / `guilogon`.
 
+### Optional: a hidden SAP GUI for the agent (Linux, Xvfb)
+
+By default the agent's session is a window in your SAP GUI. To keep it off your screen entirely, run a
+separate SAP GUI on a virtual X display:
+
+```
+scripts/sapgui-headless start --password-stdin 'conn=/H/myhost/S/3200&clnt=001&user=DEVELOPER&lang=EN' < <(pass show sap/dev)
+scripts/sapgui-headless status
+scripts/sapgui-headless stop
+```
+
+It starts `Xvfb` on a free display (own `Xauthority`, no TCP), then SAP GUI with the bridge, scale 1 and
+X11 only. `--password-stdin` logs on with the first line of stdin; the password goes into a 0600 `.sapc`
+file in `$XDG_RUNTIME_DIR` (never into argv), removed as soon as the session is logged on. The bridge
+reports `headless: true`; the MCP server then opens the agent's sessions **in the hidden GUI** next to
+its first session, which only keeps the logon (`sap_status`: "keeps the logon") – so `/i` or Exit in the
+agent session never logs the hidden GUI off. An agent session already open in your GUI is given up for
+the hidden one on the next call. Screenshots, menus, pop-ups and all controls work there (live test
+13/13). Needs `Xvfb` (Arch: `xorg-server-xvfb`, Debian/Ubuntu: `xvfb`); each hidden GUI is one more
+logon on the server. To look at it: `sap_screenshot`.
+
 ### 3. MCP server
 
 ```
@@ -154,7 +175,7 @@ After each rebuild: `/mcp` → reconnect. Env: `SAPGUI_BRIDGE_DIR` (default `~/.
 Every tool takes an optional `system` (`SID/client`, e.g. `A4H/001`) and `session`. **Default: the
 agent's own session of that system**, opened next to one of your sessions of the system on the first
 call (`createSession`, so in the right SAP GUI process) and reopened if it was closed; your sessions
-stay yours. Without `system`: the only system logged on, else `defaultSystem` from `config.json`, else
+stay yours. A hidden SAP GUI of the system (`scripts/sapgui-headless`) is preferred. Without `system`: the only system logged on, else `defaultSystem` from `config.json`, else
 the system used last. Passing `session` explicitly hands a session over; with several SAP GUI processes
 use the reference from `sap_status` (`<pid>/con[0]/ses[1]`). Action tools return the resulting
 screen incl. status bar and pop-up, so no extra `sap_screen` call is needed. `sap_set_fields`,

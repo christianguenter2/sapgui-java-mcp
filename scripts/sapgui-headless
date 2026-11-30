@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Run SAP GUI for Java with the bridge on a virtual X display (Xvfb), so the agent works in a SAP GUI
+# that never appears on your screen and never takes the focus. The bridge in it marks every session as
+# the agent's; the MCP server prefers such a session over opening one next to yours.
+#
+#   sapgui-headless start [--password-stdin] [--size WxH] '<connection string>'
+#   sapgui-headless stop
+#   sapgui-headless status
+#
+# The connection string is SAP GUI's own option string, e.g.
+#   'conn=/H/myhost/S/3200&clnt=001&user=DEVELOPER&lang=EN'
+# --password-stdin reads the password from stdin (first line) and logs on with it: it goes into a 0600
+# .sapc file in $XDG_RUNTIME_DIR, which is removed as soon as the session is logged on (never in argv).
+# Without it SAP GUI stops at the logon screen – on a display you cannot see.
+#
+# Needs Xvfb (Arch: xorg-server-xvfb, Debian/Ubuntu: xvfb). State in ~/.sapgui-java-mcp/headless/.
+set -euo pipefail
+REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+STATE="${SAPGUI_BRIDGE_DIR:-$HOME/.sapgui-java-mcp}/headless"
+REG="${SAPGUI_BRIDGE_DIR:-$HOME/.sapgui-java-mcp}/bridges"
+LOGON_TIMEOUT_S=${LOGON_TIMEOUT_S:-90}
+
+die() { printf 'sapgui-headless: %s\n' "$1" >&2; exit 1; }
+alive() { [[ -n ${1:-} ]] && kill -0 "$1" 2>/dev/null; }
+readpid() { [[ -f $STATE/$1.pid ]] && cat "$STATE/$1.pid" || true; }
+
+# the bridge of a JVM answers /status → print it
+bridge_status() {
+  local f="$REG/$1.json" port token
+  [[ -f $f ]] || return 1
+  port=$(sed -n 's/.*"port": *\([0-9]*\).*/\1/p' "$f")
+  token=$(sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' "$f")
+  [[ -n $port && -n $token ]] || return 1
+  curl -sf -m 5 -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+    -d '{}' "http://127.0.0.1:$port/status"
+}
+
+cmd_status() {
+  local x g; x=$(readpid xvfb); g=$(readpid gui)
+  if alive "$g"; then
+    echo "running: SAP GUI pid $g on display $(cat "$STATE/display" 2>/dev/null), Xvfb pid $x"
+    bridge_status "$g" >/dev/null && echo "bridge answers" || echo "bridge not (yet) answering"
+  else
+    echo "not running"
+    alive "$x" && echo "(Xvfb pid $x still running – 'stop' ends it)"
+  fi
+  return 0
+}
+
+cmd_stop() {
+  local x g; x=$(readpid xvfb); g=$(readpid gui)
+  if alive "$g"; then
+    kill "$g"                                     # the JVM closes its connections on exit
+    for _ in $(seq 1 20); do alive "$g" || break; sleep 0.5; done
+    alive "$g" && kill -9 "$g"
+  fi
+  alive "$x" && kill "$x"
+  [[ -n $g ]] && rm -f "$REG/$g.json"
+  rm -f "$STATE"/xvfb.pid "$STATE"/gui.pid "$STATE"/display "$STATE"/Xauthority
+  echo "stopped"
+}
+
+cmd_start() {
+  local pwstdin=0 size=1920x1200 conn=""
+  while (( $# )); do
+    case $1 in
+      --password-stdin) pwstdin=1 ;;
+      --size) size=$2; shift ;;
+      -*) die "unknown option $1" ;;
+      *) conn=$1 ;;
+    esac
+    shift
+  done
+  [[ -n $conn ]] || die "usage: sapgui-headless start [--password-stdin] [--size WxH] '<connection string>'"
+  [[ $conn == *pass=* ]] && die "do not put the password into the connection string (visible in ps) – use --password-stdin"
+  command -v Xvfb >/dev/null || die "Xvfb not found – install it (Arch: xorg-server-xvfb, Debian/Ubuntu: xvfb)"
+  alive "$(readpid gui)" && die "already running (pid $(readpid gui)) – 'sapgui-headless stop' first"
+
+  local gui; gui="$("$REPO/scripts/sapgui-home")"
+  [[ -f $REPO/agent/bridge-agent.jar ]] || "$REPO/agent/build.sh"
+  mkdir -p "$STATE"; chmod 700 "$STATE"
+
+  # free display number: no socket, no lock file
+  local n=99
+  while [[ -e /tmp/.X11-unix/X$n || -e /tmp/.X$n-lock ]]; do n=$((n + 1)); done
+  local auth="$STATE/Xauthority"
+  : > "$auth"; chmod 600 "$auth"
+  xauth -f "$auth" add ":$n" . "$(mcookie)" 2>/dev/null
+  setsid Xvfb ":$n" -screen 0 "${size}x24" -nolisten tcp -auth "$auth" >"$STATE/xvfb.log" 2>&1 &
+  echo $! > "$STATE/xvfb.pid"
+  for _ in $(seq 1 50); do [[ -e /tmp/.X11-unix/X$n ]] && break; sleep 0.1; done
+  [[ -e /tmp/.X11-unix/X$n ]] || { cmd_stop >/dev/null; die "Xvfb did not start – see $STATE/xvfb.log"; }
+  echo ":$n" > "$STATE/display"
+
+  sapc=""                                         # global: the EXIT trap runs after this function
+  cleanup() { [[ -n ${sapc:-} && -f $sapc ]] && rm -f -- "$sapc"; return 0; }
+  trap cleanup EXIT INT TERM
+  local pw=""
+  if (( pwstdin )); then
+    IFS= read -r pw || true
+    [[ -n $pw ]] || die "no password on stdin"
+    [[ $pw == *"&"* ]] && die "the password contains '&', which SAP GUI's option string cannot carry"
+    sapc=$(umask 077; mktemp "${XDG_RUNTIME_DIR:-/tmp}/sapgui-headless.XXXXXXXX.sapc")
+    printf '%s&pass=%s' "$conn" "$pw" > "$sapc"
+    pw=""
+  fi
+
+  # X11 only, scale 1 – none of the desktop's Wayland/HiDPI settings apply to the virtual display
+  local -a envs=(DISPLAY=":$n" XAUTHORITY="$auth" SAPGUI_MCP_HEADLESS=1
+                 PLATIN_JAVA="$REPO/scripts/sapgui-java-with-bridge"
+                 _JAVA_OPTIONS="-Dsun.java2d.uiScale=1 -Dawt.useSystemAAFontSettings=on")
+  if [[ -n $sapc ]]; then
+    env -u WAYLAND_DISPLAY -u GDK_SCALE "${envs[@]}" setsid "$gui/bin/guilogon" -n "$sapc" >"$STATE/gui.log" 2>&1 &
+  else
+    env -u WAYLAND_DISPLAY -u GDK_SCALE "${envs[@]}" setsid "$gui/bin/guistart" "$conn" >"$STATE/gui.log" 2>&1 &
+  fi
+  local launcher=$!
+
+  # guilogon/guistart exec the JVM, but find it by its marker to be safe
+  local jvm=""
+  for _ in $(seq 1 60); do
+    jvm=$(pgrep -n -f -- '-Dsapgui-java-mcp.headless=1' || true)
+    [[ -n $jvm ]] && break
+    alive "$launcher" || break
+    sleep 0.5
+  done
+  [[ -n $jvm ]] || { cmd_stop >/dev/null; die "SAP GUI did not start – see $STATE/gui.log"; }
+  echo "$jvm" > "$STATE/gui.pid"
+
+  # wait until the bridge reports a logged-on session (user filled in), then drop the .sapc
+  local st=""
+  for _ in $(seq 1 $((LOGON_TIMEOUT_S * 2))); do
+    st=$(bridge_status "$jvm" 2>/dev/null || true)
+    [[ $st =~ \"user\":\ ?\"[^\"]+\" ]] && break
+    alive "$jvm" || break
+    sleep 0.5
+  done
+  cleanup; sapc=""
+  alive "$jvm" || die "SAP GUI ended during start – see $STATE/gui.log"
+  if [[ $st =~ \"user\":\ ?\"[^\"]+\" ]]; then
+    echo "logged on: SAP GUI pid $jvm on display :$n (bridge ready; the MCP server uses it as the agent session)"
+  elif [[ -n $st ]]; then
+    echo "SAP GUI pid $jvm on display :$n, bridge ready, but no logged-on session yet (logon screen or error)." >&2
+    echo "Check with sap_screen (session \"$jvm/con[0]/ses[0]\") or take a sap_screenshot." >&2
+  else
+    echo "SAP GUI pid $jvm on display :$n, but the bridge did not answer within ${LOGON_TIMEOUT_S}s – see ~/.sapgui-java-mcp/agent.log" >&2
+  fi
+}
+
+case ${1:-} in
+  start) shift; cmd_start "$@" ;;
+  stop) cmd_stop ;;
+  status) cmd_status ;;
+  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
