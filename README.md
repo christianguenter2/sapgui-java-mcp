@@ -160,8 +160,9 @@ the hidden one on the next call. Screenshots, menus, pop-ups and all controls wo
 13/13). If the user is logged on elsewhere already, SAP asks about multiple logons: `--multi-logon abort`
 (default) ends this logon, `--multi-logon continue` continues without ending the other logons (SAP logs
 it; not covered by the license on production systems). "End any other logons" is never chosen – the
-bridge refuses it. When the server logs the hidden GUI off (idle time), the agent refuses with the reason
-instead of falling back to a window in your GUI: `stop`, then `start` again. Needs `Xvfb` (Arch: `xorg-server-xvfb`, Debian/Ubuntu: `xvfb`); each hidden GUI is one more
+bridge refuses it. When the server logs the hidden GUI off (idle time), it ends itself after a minute (SAP GUI
+and Xvfb, ~650 MB freed) and leaves a record; until you `start` it again – or `stop`, to let the agent work
+in a window of your GUI – the agent refuses with the reason instead of falling back to your GUI. Needs `Xvfb` (Arch: `xorg-server-xvfb`, Debian/Ubuntu: `xvfb`); each hidden GUI is one more
 logon on the server. To look at it: `sap_screenshot`.
 
 ### 3. MCP server

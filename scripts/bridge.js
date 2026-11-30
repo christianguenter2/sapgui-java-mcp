@@ -1676,6 +1676,47 @@
   }
 
 
+  // ------------------------------------------------------- headless watchdog
+  // A hidden SAP GUI the server logged off (auto logout after the idle time, restart) would sit on its
+  // "Connection closed" dialog forever (~600 MB). Once it was logged on and has had no connection for
+  // a minute, it leaves a record for the MCP server and the launcher – which systems, SAP GUI's dialog
+  // text – and exits; Xvfb (-terminate) follows when its last client is gone.
+  var KEY_WATCH = "sapgui-java-mcp.watchdog";
+  var LOGGEDOFF_DIR = dir.resolve("headless-loggedoff");
+  var prevWatch = System.getProperties().get(KEY_WATCH);
+  if (prevWatch !== null) { try { prevWatch.cancel(); } catch (e) { } System.getProperties().remove(KEY_WATCH); }
+  if (HEADLESS) {
+    var watch = new (Java.type("java.util.Timer"))("sapgui-java-mcp-watchdog", true);
+    var idleSince = 0;
+    var TimerTask = Java.extend(Java.type("java.util.TimerTask"));
+    watch.schedule(new TimerTask({ run: function () {
+      try {
+        var cons = toList(tryCall(function () { return getApp().getConnections(); }, null));
+        for (var c = 0; c < cons.length; c++) {
+          var sess = toList(tryCall(function () { return cons[c].getSessions(); }, null));
+          for (var x = 0; x < sess.length; x++) {
+            if (typeof sess[x] === "string") continue;
+            var si = tryCall(function () { return sessionInfo(sess[x]); }, null);
+            if (si && si.user && si.system) seenSystems().add((si.system + "/" + si.client).toUpperCase());
+          }
+        }
+        if (cons.length > 0 || seenSystems().isEmpty()) { idleSince = 0; return; }
+        if (idleSince === 0) { idleSince = Date.now(); return; }
+        if (Date.now() - idleSince < 60000) return;
+        var why = tryCall(guiDialogs, []).map(function (d) { return d.text; }).join("; ");
+        Files.createDirectories(LOGGEDOFF_DIR);
+        var rec = LOGGEDOFF_DIR.resolve(MY_PID + ".json");
+        writeText(rec, JSON.stringify({ pid: MY_PID, systems: Java.from(seenSystems().toArray()).map(str),
+          reason: why, at: new Date().toISOString() }, null, 2) + "\n");
+        chmod600(rec);
+        audit({ event: "headless-exit", systems: Java.from(seenSystems().toArray()).map(str), reason: why });
+        tryCall(function () { Files.deleteIfExists(regFile); return 0; }, 0);
+        Java.type("java.lang.System").exit(0);
+      } catch (e) { audit({ event: "watchdog-error", error: errText(e) }); }
+    } }), 15000, 15000);
+    System.getProperties().put(KEY_WATCH, watch);
+  }
+
   // ------------------------------------------------------------ http server
   var prev = System.getProperties().get(KEY);
   if (prev !== null) { try { prev.stop(0); } catch (e) { } System.getProperties().remove(KEY); }

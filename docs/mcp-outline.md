@@ -505,3 +505,16 @@ file name, which starts with the session id → a new `con_0_ses_0` shot sorted 
   the first JVM's pid (and `stop` killed it). Now the JVM is the launcher pid (setsid + guilogon exec) or
   its child.
 
+**Stale hidden GUIs (2026-11-30).** A logged-off hidden GUI stayed on its "Connection closed" dialog
+for hours (one sat > 2 h): ~600 MB JVM + ~60 MB Xvfb, and the agent refused that system until someone
+ran `stop`. Now a bridge watchdog (`java.util.Timer`, daemon, every 15 s, replaced on `/reload`) records
+logged-on systems; once there were some and `getConnections()` has been empty for 60 s it writes
+`headless-loggedoff/<pid>.json` (systems, dialog text, time), removes its registry entry and calls
+`System.exit(0)`. `Xvfb -terminate` exits with its last client. The MCP refuses on a matching record
+unless a logged-on hidden session of the system exists; `sapgui-headless stop` removes the record,
+`start` clears leftovers of an ended instance first. Verified: `/nex` → JVM and Xvfb gone after 90 s,
+record written, refusal, `stop` lifts it; live test 13/13 with the watchdog running.
+`stop` used to kill whatever pid `gui.pid` / `xvfb.pid` named; now only a process whose environment has
+`XAUTHORITY=<state>/Xauthority` and the headless marker (Xvfb: `Xvfb :N` with `-auth <state>/Xauthority`)
+– checked with a foreign `sleep` under a stale pid file: left alone.
+

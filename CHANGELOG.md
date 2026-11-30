@@ -21,7 +21,15 @@ All notable changes. Versions follow the bridge (`scripts/bridge.js`), the MCP s
   refuses with the reason (SAP GUI's own "Connection closed" dialog text, read by the bridge) instead of
   opening the agent session in a window of the user's SAP GUI; `sapgui-headless status` reports it.
 
+- A logged-off hidden SAP GUI ends itself: after a minute without connection the bridge writes
+  `~/.sapgui-java-mcp/headless-loggedoff/<pid>.json` (systems, SAP GUI's dialog text) and exits the JVM;
+  Xvfb runs with `-terminate` and follows. The MCP server keeps refusing for those systems until
+  `sapgui-headless start` (logged on again) or `stop` (removes the record); `status` shows it.
+
 ### Fixed
+- `sapgui-headless stop` only kills processes that are still its own (Xauthority of the state in the
+  environment, headless marker / Xvfb display) – a reused pid in a stale `gui.pid` could hit another
+  program.
 - The bridge refuses "Continue with this logon and end any other logons" in the multiple-logon pop-up
   (`sap_set_fields` and `sap_press`) – it would end the user's own sessions.
 - Agent sessions are never opened next to a session that is not logged on yet (logon screen or its

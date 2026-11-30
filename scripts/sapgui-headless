@@ -22,11 +22,23 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 STATE="${SAPGUI_HEADLESS_STATE:-${SAPGUI_BRIDGE_DIR:-$HOME/.sapgui-java-mcp}/headless}"
 REG="${SAPGUI_BRIDGE_DIR:-$HOME/.sapgui-java-mcp}/bridges"
+LOGOFFS="${SAPGUI_BRIDGE_DIR:-$HOME/.sapgui-java-mcp}/headless-loggedoff"   # written by the bridge before it exits
 LOGON_TIMEOUT_S=${LOGON_TIMEOUT_S:-90}
 
 die() { printf 'sapgui-headless: %s\n' "$1" >&2; exit 1; }
 alive() { [[ -n ${1:-} ]] && kill -0 "$1" 2>/dev/null; }
 readpid() { [[ -f $STATE/$1.pid ]] && cat "$STATE/$1.pid" || true; }
+# Pids get reused: only a process that is still OURS counts – started with this state's Xauthority
+# (SAP GUI: plus the headless marker; Xvfb: on this display). Prints the pid, or nothing.
+ours() {
+  local p; p=$(readpid "$1")
+  alive "$p" || return 0
+  tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qxF "XAUTHORITY=$STATE/Xauthority" && [[ $1 == gui ]] &&
+    tr '\0' ' ' < "/proc/$p/cmdline" | grep -qF -- '-Dsapgui-java-mcp.headless=1 ' && { echo "$p"; return 0; }
+  [[ $1 == xvfb ]] && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null |
+    grep -qF -- "Xvfb $(cat "$STATE/display" 2>/dev/null) " && tr '\0' ' ' < "/proc/$p/cmdline" | grep -qF -- "-auth $STATE/Xauthority" && echo "$p"
+  return 0
+}
 
 # one request to the bridge of a JVM: bridge_call <pid> <endpoint> [json body]
 bridge_call() {
@@ -41,33 +53,40 @@ bridge_call() {
 bridge_status() { bridge_call "$1" status; }
 
 cmd_status() {
-  local x g; x=$(readpid xvfb); g=$(readpid gui)
-  if alive "$g"; then
+  local x g; x=$(ours xvfb); g=$(ours gui)
+  if [[ -n $g ]]; then
     echo "running: SAP GUI pid $g on display $(cat "$STATE/display" 2>/dev/null), Xvfb pid $x"
     local st; st=$(bridge_status "$g" 2>/dev/null || true)
     if [[ -z $st ]]; then echo "bridge not (yet) answering"
     elif [[ $st =~ \"user\":\ ?\"[^\"]+\" ]]; then echo "bridge answers, logged on"
     else
-      echo "bridge answers, but LOGGED OFF (auto logout, logoff or server restart) – 'stop', then 'start' again"
+      echo "bridge answers, but LOGGED OFF (auto logout, logoff or server restart) – it ends itself within a minute; then 'start' again"
       # SAP GUI's own dialog, e.g. "Connection closed / Error: auto logout (maximum user idle time exceeded)"
       grep -o '"text": *"[^"]*"' <<<"$st" | sed 's/"text": *"\(.*\)"/  \1/'
     fi
   else
     echo "not running"
-    alive "$x" && echo "(Xvfb pid $x still running – 'stop' ends it)"
+    local rec="$LOGOFFS/$(readpid gui).json"
+    if [[ -n $(readpid gui) && -f $rec ]]; then
+      echo "it was logged off and ended by itself:"
+      jq -r '"  systems: \(.systems | join(", "))\n  at: \(.at)" + (if .reason != "" then "\n  reason: \(.reason)" else "" end)' "$rec"
+      echo "the agent refuses to work on these systems until you 'start' again, or 'stop' (to work in your own SAP GUI)"
+    fi
+    [[ -n $x ]] && echo "(Xvfb pid $x still running – 'stop' ends it)"
   fi
   return 0
 }
 
 cmd_stop() {
-  local x g; x=$(readpid xvfb); g=$(readpid gui)
-  if alive "$g"; then
+  local x g; x=$(ours xvfb); g=$(ours gui)
+  if [[ -n $g ]]; then
     kill "$g"                                     # the JVM closes its connections on exit
     for _ in $(seq 1 20); do alive "$g" || break; sleep 0.5; done
     alive "$g" && kill -9 "$g"
   fi
-  alive "$x" && kill "$x"
-  [[ -n $g ]] && rm -f "$REG/$g.json"
+  [[ -n $x ]] && kill "$x"
+  local old; old=$(readpid gui)
+  [[ -n $old ]] && rm -f "$REG/$old.json" "$LOGOFFS/$old.json"
   rm -f "$STATE"/xvfb.pid "$STATE"/gui.pid "$STATE"/display "$STATE"/Xauthority
   echo "stopped"
 }
@@ -87,7 +106,8 @@ cmd_start() {
   [[ -n $conn ]] || die "usage: sapgui-headless start [--password-stdin] [--size WxH] '<connection string>'"
   [[ $conn == *pass=* ]] && die "do not put the password into the connection string (visible in ps) – use --password-stdin"
   command -v Xvfb >/dev/null || die "Xvfb not found – install it (Arch: xorg-server-xvfb, Debian/Ubuntu: xvfb)"
-  alive "$(readpid gui)" && die "already running (pid $(readpid gui)) – 'sapgui-headless stop' first"
+  [[ -n $(ours gui) ]] && die "already running (pid $(ours gui)) – 'sapgui-headless stop' first"
+  [[ -n $(readpid gui) ]] && cmd_stop >/dev/null   # leftovers of one that ended (and its logged-off record)
 
   sapc=""                                         # global: the EXIT trap runs after this function
   cleanup() { [[ -n ${sapc:-} && -f $sapc ]] && rm -f -- "$sapc"; return 0; }
@@ -112,7 +132,7 @@ cmd_start() {
   local auth="$STATE/Xauthority"
   : > "$auth"; chmod 600 "$auth"
   xauth -f "$auth" add ":$n" . "$(mcookie)" 2>/dev/null
-  setsid Xvfb ":$n" -screen 0 "${size}x24" -nolisten tcp -auth "$auth" >"$STATE/xvfb.log" 2>&1 &
+  setsid Xvfb ":$n" -screen 0 "${size}x24" -nolisten tcp -terminate -auth "$auth" >"$STATE/xvfb.log" 2>&1 &
   echo $! > "$STATE/xvfb.pid"
   for _ in $(seq 1 50); do [[ -e /tmp/.X11-unix/X$n ]] && break; sleep 0.1; done
   [[ -e /tmp/.X11-unix/X$n ]] || { cmd_stop >/dev/null; die "Xvfb did not start – see $STATE/xvfb.log"; }

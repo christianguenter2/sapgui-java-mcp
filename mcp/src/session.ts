@@ -10,7 +10,9 @@
 // A SAP GUI started with scripts/sapgui-headless (virtual display, nothing on the user's screen) wins:
 // new agent sessions are opened next to its first session (which only keeps the logon) and its agent
 // sessions are adopted first – so the agent ending its session (/i, Exit) never logs the hidden GUI off.
-import { call, readConfig, setSessionResolver, setSessionForget, allSessions, statusAll, SessionRow, BridgeError } from "./bridge.js";
+import { readFile, readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { call, readConfig, setSessionResolver, setSessionForget, allSessions, statusAll, SessionRow, BridgeError, BRIDGE_DIR } from "./bridge.js";
 
 const agents = new Map<string, string>();    // "SID/CLIENT" → session ref
 const checkedAt = new Map<string, number>();
@@ -32,13 +34,24 @@ export function agentSessions(): Map<string, string> { return agents; }
  * silently opening the agent session in a window of the user's SAP GUI, which hidden mode is meant to avoid.
  */
 async function hiddenLoggedOff(sys: string): Promise<string | undefined> {
+  const how = `Start it again (scripts/sapgui-headless start …), or run scripts/sapgui-headless stop to let the agent work in a window of the user's SAP GUI.`;
+  // a hidden GUI that already exited by itself left a record (bridge watchdog); removed by sapgui-headless stop
+  const dir = join(BRIDGE_DIR, "headless-loggedoff");
+  let files: string[] = [];
+  try { files = (await readdir(dir)).filter(f => /^\d+\.json$/.test(f)); } catch { /* none */ }
+  for (const f of files) {
+    try {
+      const r = JSON.parse(await readFile(join(dir, f), "utf8"));
+      if (!(r.systems ?? []).includes(sys)) continue;
+      return `the hidden SAP GUI for ${sys} was logged off${r.reason ? ` – ${r.reason}` : ""} and has ended (${r.at}). ${how}`;
+    } catch { /* being written */ }
+  }
   for (const r of await statusAll()) {
     const s = r.status;
     if (!s?.headless || !(s.seenSystems ?? []).includes(sys)) continue;
     if ((s.connections ?? []).some((c: any) => (c.sessions ?? []).some((x: any) => x.user && sysKey(x) === sys))) continue;
     const why = (s.dialogs ?? []).map((d: any) => d.text).join("; ");
-    return `the hidden SAP GUI (pid ${r.bridge.pid}) for ${sys} is logged off${why ? ` – ${why}` : ""}. ` +
-      `Start it again (scripts/sapgui-headless stop, then start), or stop it to let the agent work in a window of the user's SAP GUI.`;
+    return `the hidden SAP GUI (pid ${r.bridge.pid}) for ${sys} is logged off${why ? ` – ${why}` : ""} (it ends itself within about a minute). ${how}`;
   }
   return undefined;
 }
