@@ -31,8 +31,9 @@
 //             fromLine..toLine, or insert before a line; refused (409) when the editor is read-only
 //   /html {session?, id, action, selector?, text?, nth?, hidden?, value?, checked?, key?}   page in an HTML viewer
 //             read = list matching elements; set = field value / checkbox (no password fields);
-//             click, key = always need confirm + expect (HTML does not tell what saves data).
-//             Fixed actions only, no script from the request
+//             everything but read needs confirm + expect (HTML does not tell what saves data, a
+//             changed field may submit). Fixed actions only, no script from the request. Main
+//             frame only; read reports the number of child frames
 //   /screenshot {session?, window?}       PNG of the active (or given) window → ~/.sapgui-java-mcp/screenshots/
 //   /reload                               re-load this bridge file (path from __FILE__ or config bridgeScript)
 //   /stop                                 stop the bridge
@@ -265,7 +266,7 @@
           return "Enter on pop-up " + JSON.stringify(pt.text.substring(0, 120));
       }
     }
-    if (path === "/html" && /^(click|key)$/.test(str(body.action)))
+    if (path === "/html" && !isHtmlRead(path, body))   // set too: onclick/onchange of a field may submit
       return "HTML " + body.action + " " + JSON.stringify(str(body.key || body.text || body.selector));
     if (path === "/command" && SAVE_CODES.test(str(body.command).trim())) return "OK-code " + str(body.command).trim();
     // ALV toolbar buttons and toolbar menu entries (function codes like &DATA_SAVE, &DELETE)
@@ -313,6 +314,13 @@
   // config and audit record of the request being processed (requests run one at a time), so that
   // actions can apply the write gate once they know what they would do (context menu entries)
   var curReq = { cfg: {}, rec: {} };
+  function isHtmlRead(path, body) { return path === "/html" && str(body.action) === "read"; }
+  // request body as written to the log: no passwords; HTML field values never, the page decides what they are
+  function auditBody(path, body) {
+    var r = {};
+    for (var k in body) r[k] = k === "value" && (path === "/html" || /pass/i.test(str(body.id))) ? "***" : body[k];
+    return r;
+  }
   function checkWrite(ses, cfg, path, body, rec) {
     curReq = { cfg: cfg, rec: rec };
     var w = writeIntent(ses, path, body);
@@ -337,7 +345,7 @@
   // third window on top. Answer or close the pop-up first.
   var ELEMENT_OPS = { "/text_set": 1, "/text": 0, "/set": 1, "/press": 1, "/grid_action": 1, "/tree_action": 1, "/grid": 0, "/table": 0, "/tree": 0, "/html": 1 };
   function checkModal(ses, path, body) {
-    if (!ELEMENT_OPS[path] || !body.id) return;
+    if (!ELEMENT_OPS[path] || !body.id || isHtmlRead(path, body)) return;
     var act = tryCall(function () { return relId(ses.getActiveWindow().getId()); }, "wnd[0]");
     var am = /^wnd\[(\d+)\]/.exec(act), em = /^(?:\/app\/con\[\d+\]\/ses\[\d+\]\/)?wnd\[(\d+)\]/.exec(str(body.id));
     if (am && em && Number(em[1]) < Number(am[1]))
@@ -415,8 +423,7 @@
     if (jx !== null) return jx;
     var B = loader.loadClass("com.teamdev.jxbrowser.browser.Browser");
     var F = loader.loadClass("com.teamdev.jxbrowser.frame.Frame");
-    jx = { mainFrame: B.getMethod("mainFrame"), text: F.getMethod("text"), children: F.getMethod("children"),
-      script: F.getMethod("executeJavaScript", loader.loadClass("java.lang.String")) };
+    jx = { mainFrame: B.getMethod("mainFrame"), text: F.getMethod("text"), children: F.getMethod("children"), frame: F };
     return jx;
   }
   function htmlText(shell) {
@@ -630,7 +637,11 @@
       ev.initEvent(name, true, true);
       e.dispatchEvent(ev);
     }
-    if (o.action === "key" && !o.selector) list = [document.activeElement || document.body];
+    // a selector on value could guess a prefilled password letter by letter
+    all = document.querySelectorAll("input[type=password][value]");
+    if (all.length > 0 && /value|\\/i.test(o.selector || ""))
+      return JSON.stringify({ error: "the page has a password field - selectors on value are refused, use text" });
+    if (o.action === "key" && !o.selector && o.text === undefined) list = [document.activeElement || document.body];
     else {
       try { all = document.querySelectorAll(o.selector || "a,button,input,select,textarea"); }
       catch (e) { return JSON.stringify({ error: "invalid selector: " + o.selector }); }
@@ -642,6 +653,7 @@
     if (o.action === "read") {
       out.elements = list.slice(0, MAX).map(info);
       if (document.activeElement) out.focus = info(document.activeElement);
+      if (window.frames.length > 0) out.childFrames = window.frames.length;
       out.scroll = [window.pageXOffset, window.pageYOffset, window.innerWidth, window.innerHeight].map(Math.round);
       return JSON.stringify(out);
     }
@@ -655,7 +667,14 @@
     if (!el) { out.error = "no match number " + o.nth; return JSON.stringify(out); }
     out.element = info(el);
     if (el.type === "password") { out.error = "password fields are refused"; return JSON.stringify(out); }
-    if (el.disabled) { out.error = "element is disabled"; return JSON.stringify(out); }
+    if (el.disabled || (el.matches && el.matches(":disabled"))) { out.error = "element is disabled"; return JSON.stringify(out); }
+    var box = el.type === "checkbox" || el.type === "radio";
+    if (o.action === "set" && (o.checked !== undefined ? !box : box || !/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) ||
+        /^(submit|button|image|reset|file|hidden)$/.test(el.type))) {
+      out.error = "set needs a checkbox or radio button (checked) or a field (value)";
+      return JSON.stringify(out);
+    }
+    if (o.action === "click" && typeof el.click !== "function") { out.error = "element cannot be clicked"; return JSON.stringify(out); }
     if (o.action === "set") {
       if (el.readOnly) { out.error = "field is read-only"; return JSON.stringify(out); }
       el.focus();
@@ -689,7 +708,10 @@
     if (str(el.getClass().getSimpleName()) !== "SapBrowserWrapper") fail(400, "not an HTML viewer: " + relId(el.getId()));
     var o = { action: act };
     ["selector", "text", "value", "key"].forEach(function (k) { if (body[k] !== undefined) o[k] = str(body[k]); });
-    if (body.nth !== undefined) o.nth = Number(body.nth);
+    if (body.nth !== undefined) {
+      if (typeof body.nth !== "number" || body.nth < 0 || body.nth % 1 !== 0) fail(400, "nth must be a whole number from 0");
+      o.nth = body.nth;
+    }
     if (body.hidden) o.hidden = true;   // entries of menus that open on hover
     if (body.checked !== undefined) o.checked = !!body.checked;
     if (act === "set" && o.value === undefined && o.checked === undefined) fail(400, "set needs value or checked");
@@ -706,7 +728,7 @@
       var m = jxMethods((bean !== null ? bean : sb).getClass().getClassLoader());
       var main = m.mainFrame.invoke(br);
       if (!main.isPresent()) fail(409, "the page is not loaded yet");
-      res = JSON.parse(str(m.script.invoke(main.get(), js)));
+      res = JSON.parse(str(m.frame.getMethod("executeJavaScript", JString.class).invoke(main.get(), js)));
     } catch (e) {
       if (e instanceof BridgeError) throw e;
       var c = e;
@@ -714,7 +736,7 @@
       fail(500, "HTML " + act + ": " + errText(c));
     }
     if (res.error) fail(409, res.error + (res.elements ? " " + JSON.stringify(res.elements) : ""));
-    if (act !== "read" && !res.done) fail(404, "no visible element matches " + JSON.stringify(o));
+    if (act !== "read" && !res.done) fail(404, "no visible element matches " + JSON.stringify({ selector: o.selector, text: o.text }));
     return res;
   }
 
@@ -1873,9 +1895,8 @@
         if (raw.trim() !== "") {
           try { body = JSON.parse(raw); } catch (pe) { fail(400, "invalid JSON body: " + str(pe.message || pe)); }
         }
-        rec.body = {};
+        rec.body = auditBody(path, body);
         // (rec.writeAction is set by the write gate; every write is audited)
-        for (var k in body) rec.body[k] = (/pass/i.test(str(body.id)) && k === "value") ? "***" : body[k];
 
         var cfg = loadConfig();
         var res;
@@ -1912,7 +1933,7 @@
           return;
         } else {
           var ses = getSession(body);
-          rec.system = checkAllowed(ses, cfg, !!WRITE_OPS[path] && !(path === "/html" && str(body.action) === "read"));
+          rec.system = checkAllowed(ses, cfg, !!WRITE_OPS[path] && !isHtmlRead(path, body));
           rec.system = rec.system.system + "/" + rec.system.client;
           if (path !== "/screen") checkExpect(ses, body);
           checkModal(ses, path, body);
@@ -1958,7 +1979,7 @@
         try { respond(ex, code, { error: msg }); } catch (e2) { }
       } finally {
         rec.ms = Date.now() - t0;
-        if (rec.status !== 200 || WRITE_OPS[path] || rec.writeAction || path === "/stop" || path === "/reload") audit(rec);
+        if (rec.status !== 200 || (WRITE_OPS[path] && !isHtmlRead(path, body)) || rec.writeAction || path === "/stop" || path === "/reload") audit(rec);
       }
     }
   }));
