@@ -29,7 +29,7 @@
 //   /text {session?, id, firstLine?, maxLines?}   lines of a text editor / ABAP editor control (1-based)
 //   /text_set {session?, id, text, fromLine?, toLine?, insertBefore?}   replace all text, lines
 //             fromLine..toLine, or insert before a line; refused (409) when the editor is read-only
-//   /html {session?, id, action, selector?, text?, nth?, value?, checked?, key?}   page in an HTML viewer
+//   /html {session?, id, action, selector?, text?, nth?, hidden?, value?, checked?, key?}   page in an HTML viewer
 //             read = list matching elements; set = field value / checkbox (no password fields);
 //             click, key = always need confirm + expect (HTML does not tell what saves data).
 //             Fixed actions only, no script from the request
@@ -636,7 +636,7 @@
       catch (e) { return JSON.stringify({ error: "invalid selector: " + o.selector }); }
       for (i = 0; i < all.length; i++)
         if (o.text === undefined || text(all[i]) === o.text || (all[i].type === "submit" && all[i].value === o.text)) list.push(all[i]);
-      if (o.action !== "read") list = list.filter(visible);
+      if (o.action !== "read" && !o.hidden) list = list.filter(visible);
     }
     out = { found: list.length };
     if (o.action === "read") {
@@ -665,7 +665,12 @@
     } else {
       // later, so that this script has returned before the page leaves (the GUI handles SAP events itself)
       setTimeout(function () {
-        if (o.action === "click") { if (el.focus) el.focus(); el.click(); return; }
+        if (o.action === "click") {   // like the mouse: the old field loses the focus in any case
+          if (document.activeElement && document.activeElement !== el) document.activeElement.blur();
+          if (el.focus) el.focus();
+          el.click();
+          return;
+        }
         ["keydown", "keypress", "keyup"].forEach(function (n) {
           el.dispatchEvent(new KeyboardEvent(n, { key: o.key, bubbles: true, cancelable: true }));
         });
@@ -685,6 +690,7 @@
     var o = { action: act };
     ["selector", "text", "value", "key"].forEach(function (k) { if (body[k] !== undefined) o[k] = str(body[k]); });
     if (body.nth !== undefined) o.nth = Number(body.nth);
+    if (body.hidden) o.hidden = true;   // entries of menus that open on hover
     if (body.checked !== undefined) o.checked = !!body.checked;
     if (act === "set" && o.value === undefined && o.checked === undefined) fail(400, "set needs value or checked");
     if (act === "key" && !o.key) fail(400, "key needs key, e.g. \"Enter\"");
