@@ -5,6 +5,11 @@ All notable changes. Versions follow the bridge (`scripts/bridge.js`), the MCP s
 
 ## [Unreleased]
 
+### Added
+- Bridge endpoint `/html` (`sgb html`): read, fill and click elements of the page in an HTML viewer, or
+  send it a key. Fixed actions, no script from the request; `click` and `key` always need `confirm` and
+  `expect`, password fields are refused.
+
 ## [0.15.0] – 2026-11-30
 
 ### Added
